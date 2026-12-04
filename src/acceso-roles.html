@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FERRA FC — Acceso y Control Maestro</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #0b1120; color: #f8fafc; margin: 0; padding: 24px; }
+    .box { max-width: 780px; margin: 0 auto 20px; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 20px; }
+    input, select, button { padding: 10px 12px; border-radius: 6px; border: 1px solid #475569; margin: 6px 4px 6px 0; font-size: 14px; }
+    input, select { background: #0f172a; color: #f8fafc; }
+    button { background: #facc15; color: #0f172a; font-weight: bold; border: none; cursor: pointer; }
+    button.approve { background: #22c55e; color: #052e16; }
+    button.reject { background: #ef4444; color: #ffffff; }
+    button.secondary { background: #334155; color: #f8fafc; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid #334155; font-size: 14px; }
+    .msg { color: #fde047; margin-top: 8px; font-size: 14px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+  <!-- INICIO DE SESIÓN / REGISTRO POR ROL -->
+  <div id="authSection" class="box">
+    <h2>Ingreso al Portal</h2>
+    <p>Iniciá sesión con tu correo y contraseña. Si es tu primera vez como profe o familia, elegí tu rol y enviá la solicitud.</p>
+
+    <input type="email" id="emailInput" placeholder="Correo electrónico" />
+    <input type="password" id="passInput" placeholder="Contraseña" />
+
+    <div style="margin-top:8px;">
+      <label for="roleSelect">Rol (para primer ingreso de profe o familia):</label>
+      <select id="roleSelect">
+        <option value="familia">Familia</option>
+        <option value="profe">Profe</option>
+      </select>
+    </div>
+
+    <div style="margin-top:10px;">
+      <button id="loginBtn">Iniciar sesión</button>
+      <button id="registerBtn" class="secondary">Solicitar acceso (Profe / Familia)</button>
+    </div>
+    <div id="authMsg" class="msg"></div>
+  </div>
+
+  <!-- PANTALLA DE ESPERA SI ESTÁ PENDIENTE -->
+  <div id="pendingSection" class="box hidden">
+    <h2>Solicitud pendiente de aprobación</h2>
+    <p>Tu cuenta (<strong id="pendingEmail"></strong>) quedó registrada con el rol <strong id="pendingRole"></strong>.</p>
+    <p>El <strong>Control Maestro</strong> debe aprobar tu acceso antes de habilitar el portal.</p>
+    <button id="pendingLogoutBtn" class="secondary">Cerrar sesión</button>
+  </div>
+
+  <!-- PANEL DEL PORTAL -->
+  <div id="portalSection" class="box hidden">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div>
+        <h2 style="margin:0;">Portal Activo</h2>
+        <small>Usuario: <strong id="activeEmail"></strong> | Rol: <strong id="activeRole"></strong></small>
+      </div>
+      <button id="logoutBtn" class="secondary">Cerrar sesión</button>
+    </div>
+
+    <!-- SOLO VISIBLE PARA CONTROL MAESTRO APROBADO -->
+    <div id="masterPanel" class="hidden" style="margin-top:20px;">
+      <hr style="border-color:#334155; margin:16px 0;" />
+      <h3>Control Maestro — Aprobación de Usuarios</h3>
+      <button id="refreshUsersBtn" class="secondary">Actualizar lista</button>
+      <table>
+        <thead>
+          <tr>
+            <th>Correo</th>
+            <th>Rol</th>
+            <th>Estado</th>
+            <th>Acciones</th>
+          </tr>
+        </thead>
+        <tbody id="usersListBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      loginUser,
+      registerUserWithRole,
+      logoutUser,
+      watchAuthState,
+      listAllUsers,
+      setUserApprovalStatus
+    } from "./js/auth-roles.js";
+
+    const authSection = document.getElementById("authSection");
+    const pendingSection = document.getElementById("pendingSection");
+    const portalSection = document.getElementById("portalSection");
+    const masterPanel = document.getElementById("masterPanel");
+
+    const emailInput = document.getElementById("emailInput");
+    const passInput = document.getElementById("passInput");
+    const roleSelect = document.getElementById("roleSelect");
+    const authMsg = document.getElementById("authMsg");
+
+    const pendingEmail = document.getElementById("pendingEmail");
+    const pendingRole = document.getElementById("pendingRole");
+    const activeEmail = document.getElementById("activeEmail");
+    const activeRole = document.getElementById("activeRole");
+    const usersListBody = document.getElementById("usersListBody");
+
+    async function renderMasterUsers() {
+      usersListBody.innerHTML = '<tr><td colspan="4">Cargando usuarios...</td></tr>';
+      const allUsers = await listAllUsers();
+      usersListBody.innerHTML = "";
+
+      allUsers.forEach((u) => {
+        const tr = document.createElement("tr");
+        const isMaster = u.role === "master_admin";
+        tr.innerHTML = `
+          <td>${u.email || u.id}</td>
+          <td>${u.role || "-"}</td>
+          <td>${u.status || "-"}</td>
+          <td>
+            ${
+              isMaster
+                ? "<em>Control Maestro protegido</em>"
+                : `<button class="approve" data-action="approve" data-email="${u.id}">Aprobar</button>
+                   <button class="reject" data-action="reject" data-email="${u.id}">Rechazar</button>`
+            }
+          </td>
+        `;
+        usersListBody.appendChild(tr);
+      });
+    }
+
+    usersListBody.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-action]");
+      if (!btn) return;
+      const targetEmail = btn.getAttribute("data-email");
+      const action = btn.getAttribute("data-action");
+      await setUserApprovalStatus(targetEmail, action === "approve" ? "approved" : "rejected");
+      await renderMasterUsers();
+    });
+
+    document.getElementById("loginBtn").addEventListener("click", async () => {
+      authMsg.textContent = "";
+      try {
+        await loginUser(emailInput.value, passInput.value);
+      } catch (err) {
+        authMsg.textContent = "No se pudo iniciar sesión. Verificá correo y contraseña.";
+      }
+    });
+
+    document.getElementById("registerBtn").addEventListener("click", async () => {
+      authMsg.textContent = "";
+      try {
+        await registerUserWithRole(emailInput.value, passInput.value, roleSelect.value);
+      } catch (err) {
+        authMsg.textContent = "No se pudo registrar la solicitud. Usá una contraseña de al menos 6 caracteres.";
+      }
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", logoutUser);
+    document.getElementById("pendingLogoutBtn").addEventListener("click", logoutUser);
+    document.getElementById("refreshUsersBtn").addEventListener("click", renderMasterUsers);
+
+    watchAuthState(async (session) => {
+      authSection.classList.add("hidden");
+      pendingSection.classList.add("hidden");
+      portalSection.classList.add("hidden");
+      masterPanel.classList.add("hidden");
+
+      if (!session.loggedIn) {
+        authSection.classList.remove("hidden");
+        return;
+      }
+
+      if (session.status !== "approved") {
+        pendingEmail.textContent = session.email;
+        pendingRole.textContent = session.role;
+        pendingSection.classList.remove("hidden");
+        return;
+      }
+
+      activeEmail.textContent = session.email;
+      activeRole.textContent = session.role;
+      portalSection.classList.remove("hidden");
+
+      if (session.isMasterAdmin) {
+        masterPanel.classList.remove("hidden");
+        await renderMasterUsers();
+      }
+    });
+  </script>
+</body>
+</html>
