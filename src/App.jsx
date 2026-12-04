@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { createFerraAuthHelper } from './ferraAuth';
 import {
   Shield,
   Users,
@@ -54,11 +55,14 @@ const FIREBASE_CONFIG = {
 };
 
 let dbInstance = null;
+let authHelperInstance = null;
 try {
   const fbApp = getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG);
   dbInstance = getFirestore(fbApp);
+  authHelperInstance = createFerraAuthHelper(fbApp, dbInstance);
 } catch (err) {
   dbInstance = null;
+  authHelperInstance = null;
 }
 
 const DEFAULT_CATEGORIAS_POR_RAMA = {
@@ -155,10 +159,10 @@ function obtenerOCrearCarpeta(padre, nombre) {
 
 function limpiarTexto(txt) {
   return String(txt)
-    .normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
-    .replace(/[^a-zA-Z0-9\\s]/g, "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9\s]/g, "")
     .trim()
-    .replace(/\\s+/g, "_");
+    .replace(/\s+/g, "_");
 }`;
 
 const formatARS = (num) =>
@@ -234,6 +238,8 @@ export default function App() {
   const infoMes = useMemo(() => obtenerInfoMesActual(), []);
   const skipNextCloudPush = useRef(false);
   const [cloudStatus, setCloudStatus] = useState('conectando');
+  const [usuarioAuth, setUsuarioAuth] = useState(null);
+  const [rolFirestore, setRolFirestore] = useState('familia');
 
   const [state, setState] = useState(() => {
     try {
@@ -258,6 +264,19 @@ export default function App() {
     }
     return INITIAL_CLOUD_STATE;
   });
+
+  useEffect(() => {
+    if (!authHelperInstance) return;
+    const unsubscribe = authHelperInstance.observarSesion((user, rol) => {
+      setUsuarioAuth(user);
+      if (rol) {
+        setRolFirestore(rol);
+      } else {
+        setRolFirestore('familia');
+      }
+    });
+    return () => unsubscribe();
+  }, []);
 
   // Sincronización en tiempo real con Firestore (todos los navegadores y dispositivos)
   useEffect(() => {
@@ -314,7 +333,7 @@ export default function App() {
       // Ignorar cuota local llena
     }
 
-    if (!dbInstance) return;
+    if (!dbInstance || !usuarioAuth) return;
     if (skipNextCloudPush.current) {
       skipNextCloudPush.current = false;
       return;
@@ -323,7 +342,7 @@ export default function App() {
     setDoc(docRef, payload, { merge: true }).catch(() => {
       setCloudStatus('local');
     });
-  }, [state]);
+  }, [state, usuarioAuth]);
 
   const themeColors = state.clubConfig?.theme || DEFAULT_THEME;
   const categoriasPorRama = state.categoriasPorRama || DEFAULT_CATEGORIAS_POR_RAMA;
@@ -466,7 +485,22 @@ export default function App() {
     }
   ]);
 
-  const handleFamiliaLogin = (e) => {
+  const sincronizarFirebaseAuth = async (email, password, claveProfe = '', modo = 'login') => {
+    if (!authHelperInstance || !email || !password) return null;
+    try {
+      const res =
+        modo === 'register'
+          ? await authHelperInstance.registroConCorreo(email, password, claveProfe)
+          : await authHelperInstance.loginConCorreo(email, password, claveProfe);
+      setUsuarioAuth(res.user);
+      if (res.rol) setRolFirestore(res.rol);
+      return res;
+    } catch (err) {
+      return null;
+    }
+  };
+
+  const handleFamiliaLogin = async (e) => {
     e.preventDefault();
     const found = (state.families || []).find(
       (f) =>
@@ -477,11 +511,12 @@ export default function App() {
       showToast('Correo o clave familiar incorrectos.', 'error');
       return;
     }
+    await sincronizarFirebaseAuth(famLoginEmail.trim(), famLoginPin.trim(), '', 'login');
     setSesion({ role: 'familia', familyId: found.id });
     showToast(`Bienvenida, Familia ${found.apellido}.`);
   };
 
-  const handleFamiliaRegister = (e) => {
+  const handleFamiliaRegister = async (e) => {
     e.preventDefault();
     if (!regApellido.trim() || !regEmail.trim() || !regPin.trim()) {
       showToast('Completá apellido familiar, correo y clave.', 'error');
@@ -514,6 +549,8 @@ export default function App() {
       jugadores: jugadoresValidos
     };
 
+    await sincronizarFirebaseAuth(regEmail.trim(), regPin.trim(), '', 'register');
+
     setState((prev) => ({
       ...prev,
       families: [...(prev.families || []), nuevaFamilia]
@@ -529,7 +566,7 @@ export default function App() {
     showToast(`Familia ${nuevaFamilia.apellido} registrada.`);
   };
 
-  const handleProfeLogin = (e) => {
+  const handleProfeLogin = async (e) => {
     e.preventDefault();
     const userClean = profeUsuario.trim().toLowerCase();
     const esValido =
@@ -544,6 +581,8 @@ export default function App() {
           : userClean === 'cristian'
           ? 'Profe Cristian'
           : 'Cristian Gabriel';
+      const correoProfe = `${userClean.replace(/\s+/g, '.')}@ferrafc.local`;
+      await sincronizarFirebaseAuth(correoProfe, profePassword.trim(), '', 'login');
       setSesion({ role: 'profe', usuario: nombreFormateado });
       setProfePassword('');
       showToast(`Acceso concedido a ${nombreFormateado}.`);
@@ -552,19 +591,34 @@ export default function App() {
     }
   };
 
-  const handleAdminLogin = (e) => {
+  const handleAdminLogin = async (e) => {
     e.preventDefault();
     if (adminPinInput.trim() === '1234') {
+      await sincronizarFirebaseAuth('maestro.matias@ferrafc.local', 'ferraMaestro1234', '', 'login');
       setSesion({ role: 'admin', perfil: 'Matías (Control Maestro)' });
       setAdminPinInput('');
       showToast('Control Maestro habilitado.');
     } else if (adminPinInput.trim() === '5678') {
+      await sincronizarFirebaseAuth('maestro.admin@ferrafc.local', 'ferraMaestro5678', '', 'login');
       setSesion({ role: 'admin', perfil: 'Administración (Control Maestro)' });
       setAdminPinInput('');
       showToast('Control Maestro habilitado.');
     } else {
       showToast('PIN incorrecto.', 'error');
     }
+  };
+
+  const handleCerrarSesion = async () => {
+    if (authHelperInstance) {
+      try {
+        await authHelperInstance.cerrarSesion();
+      } catch (err) {
+        // Ignorar error de cierre de sesión local
+      }
+    }
+    setUsuarioAuth(null);
+    setRolFirestore('familia');
+    setSesion(null);
   };
 
   const todosLosJugadores = useMemo(() => {
@@ -732,7 +786,6 @@ export default function App() {
   const [compFormato, setCompFormato] = useState('PDF');
   const [archivoData, setArchivoData] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [filtroTorneoFamilia, setFiltroTorneoFamilia] = useState('todos');
 
   useEffect(() => {
     if (familiaActiva?.jugadores?.length) {
@@ -1376,14 +1429,16 @@ export default function App() {
                 </span>
               </div>
               <p className="text-xs text-blue-200">
-                {cloudStatus === 'sincronizado' ? 'Sincronizado en tiempo real con Firebase' : 'Almacenamiento local'}
+                {cloudStatus === 'sincronizado'
+                  ? `Sincronizado en tiempo real con Firebase${usuarioAuth ? ` • Rol: ${rolFirestore}` : ''}`
+                  : 'Almacenamiento local'}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={() => setSesion(null)}
+            onClick={handleCerrarSesion}
             style={{ backgroundColor: themeColors.azul, color: themeColors.amarillo, borderColor: themeColors.amarillo }}
             className="border px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
           >
